@@ -9,14 +9,34 @@ const { Context } = await loadDsh('@deepseek-ai/cordis')
 const { createScope } = await loadDsh('@deepseek-ai/dsh-scope')
 const { default: SystemPrompt } = await loadDsh('@deepseek-ai/dsh-system-prompt')
 const { default: ToolRuntime } = await loadDsh('@deepseek-ai/dsh-tools')
+const nativeExecutor = await loadDsh('@deepseek-ai/dsh-tool-executor-native')
 const mcpClient = await loadDsh('@deepseek-ai/dsh-mcp-client')
 
 const FIXTURE = fileURLToPath(new URL('../../fixtures/fake-mcp-server.mjs', import.meta.url))
 
+/**
+ * Execute one model-shaped tool call through the real 0.2.2 batch API.
+ * @param {object} tools - tool registry.
+ * @param {object} agent - calling agent.
+ * @param {string} name - tool name.
+ * @param {object} args - tool arguments.
+ * @param {string} callId - call identity.
+ * @returns {Promise<object>} the first normalized result.
+ */
+async function callTool(tools, agent, name, args, callId) {
+  const outcome = await tools.execute({
+    calls: [{ id: callId, name, arguments: JSON.stringify(args) }],
+    signal: new AbortController().signal,
+    agent,
+  })
+  return outcome.results[0]?.result
+}
+
 test('a real stdio MCP server is hidden and callable through mcp_call', async (t) => {
   const root = new Context()
   await root.plugin(SystemPrompt, {})
-  await root.plugin(ToolRuntime, { mode: 'native' })
+  await root.plugin(ToolRuntime, {})
+  await root.plugin({ name: nativeExecutor.name, apply: nativeExecutor.apply, inject: nativeExecutor.inject }, {})
   const tools = root.get('tools')
   const systemPrompt = root.get('systemPrompt')
 
@@ -52,7 +72,7 @@ test('a real stdio MCP server is hidden and callable through mcp_call', async (t
     await mcpFiber.dispose()
   })
 
-  systemPrompt.section({ name: 'mcp-resource-servers', order: 11, text: 'MCP resources' })
+  systemPrompt.section({ name: 'mcp-resource-servers', order: 3101, text: 'MCP resources' })
 
   const agent = { id: 'stdio-agent' }
   const agentScope = createScope(root, agent)
@@ -66,45 +86,26 @@ test('a real stdio MCP server is hidden and callable through mcp_call', async (t
   assert.ok(assembly.tools.some((entry) => entry.name === 'mcp_list'))
   assert.equal(assembly.sections.some((entry) => entry.name === 'mcp:fake'), false)
 
-  const signal = new AbortController().signal
-  const direct = await tools.execute({
-    name: 'mcp__fake__echo',
-    callId: 'stdio-direct',
-    arguments: { text: 'blocked' },
-    agent,
-    signal,
-  })
+  const direct = await callTool(tools, agent, 'mcp__fake__echo', { text: 'blocked' }, 'stdio-direct')
   assert.equal(direct.isError, true)
 
-  const listed = await tools.execute({
-    name: 'mcp_list',
-    callId: 'stdio-list',
-    arguments: {},
-    agent,
-    signal,
-  })
+  const listed = await callTool(tools, agent, 'mcp_list', {}, 'stdio-list')
   assert.equal(listed.isError, false)
   assert.deepEqual(listed.value.servers, ['fake'])
   assert.equal('tools' in listed.value, false)
 
-  const searched = await tools.execute({
-    name: 'mcp_search',
-    callId: 'stdio-search',
-    arguments: { query: 'echo' },
-    agent,
-    signal,
-  })
+  const searched = await callTool(tools, agent, 'mcp_search', { query: 'echo' }, 'stdio-search')
   assert.equal(searched.isError, false)
   assert.deepEqual(searched.value.tools.map((entry) => entry.name), ['mcp__fake__echo'])
   assert.equal(searched.value.tools[0].description, 'Echo text back to the caller.')
 
-  const called = await tools.execute({
-    name: 'mcp_call',
-    callId: 'stdio-call',
-    arguments: { name: 'mcp__fake__echo', arguments: { text: 'hello' } },
+  const called = await callTool(
+    tools,
     agent,
-    signal,
-  })
+    'mcp_call',
+    { name: 'mcp__fake__echo', arguments: { text: 'hello' } },
+    'stdio-call',
+  )
   assert.equal(called.isError, false)
   assert.equal(called.value.ok, true)
   assert.match(JSON.stringify(called.value.result), /hello/)

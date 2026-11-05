@@ -4,7 +4,7 @@
 
 - 文档标识：`dsh-mcp-proxy`
 - 规格状态：已确认
-- 最后更新：2026-10-27
+- 最后更新：2026-11-06
 - 实现状态：已实现
 - 验证状态：通过
 - 关联文档：[README](../../README.md)
@@ -50,19 +50,19 @@ MCP 工具在 DSH 原生模式中以 `mcp__<server>__<tool>` 直接进入模型 
 
 ### R-002：隐藏 MCP 工具与提示段
 
-- 参与者或触发方：`system-prompt/assemble`。
-- 前置条件与输入：装配结果包含 `tools` 或 `sections`。
-- 必须满足的行为：在 `next()` 之后移除 `mcp__*` 工具；移除 `mcp:<server>` 提示段；保留 `mcp-resource-servers` 和 resource 工具。
-- 输出或状态变化：返回过滤后的同一装配对象。
-- 边界与失败行为：装配缺失或字段不是数组时原样返回；不抛出。
+- 参与者或触发方：`tools.restrict()` 与 `system-prompt/assemble`。
+- 前置条件与输入：Agent 作用域可见继承的 `mcp__*` 工具；装配结果包含 `sections`。
+- 必须满足的行为：在 Agent 作用域安装 deny mask 隐藏继承的 `mcp__*` 工具；在装配瀑布之后移除 `mcp:<server>` 提示段；保留 `mcp-resource-servers` 和 resource 工具。
+- 输出或状态变化：模型 tool list 不出现 MCP 工具；装配返回过滤后的 sections。
+- 边界与失败行为：Agent 自有作用域注册的 MCP 工具不受 `tools.restrict()` 掩码影响；装配缺失或字段不是数组时原样返回，不抛出。
 
 ### R-003：无 MCP 时隐藏代理工具
 
-- 参与者或触发方：装配过滤和提示段求值。
-- 前置条件与输入：当前 Agent 没有可见的 `mcp__*` 工具。
-- 必须满足的行为：从装配结果删除四个代理工具；提示段文本为空并从 sections 删除。
+- 参与者或触发方：MCP 运行时快照与代理工具注册。
+- 前置条件与输入：当前 Agent 没有 `mcp__*` 工具。
+- 必须满足的行为：动态注销四个代理工具；提示段文本为空并从 sections 删除。
 - 输出或状态变化：无 MCP 的请求不出现代理工具。
-- 边界与失败行为：MCP 后续出现时，下一轮装配自动恢复四个工具。
+- 边界与失败行为：MCP 后续出现时，通过 `tools/change` 重建快照，下一轮自动注册四个代理工具。
 
 ### R-004：发现接口
 
@@ -75,18 +75,18 @@ MCP 工具在 DSH 原生模式中以 `mcp__<server>__<tool>` 直接进入模型 
 ### R-005：代理调用
 
 - 参与者或触发方：模型调用 `mcp_call({ name, arguments })`。
-- 前置条件与输入：名称以配置的 `mcp__` 前缀开头，且当前 Agent 可见。
-- 必须满足的行为：通过 `tools.execute()` 发起嵌套调用，带 `parent: exec.token`；成功返回 `{ok:true,name,result}`，失败返回 `{ok:false,name,error}`。
-- 输出或状态变化：执行 MCP 工具；代理自身不持久化状态。
+- 前置条件与输入：名称以配置的 `mcp__` 前缀开头，且当前 Agent 的 MCP 快照可见。
+- 必须满足的行为：在临时解除本插件掩码的窗口内，通过 DSH 0.2.2 的 `tools.execute({ calls: [...] })` batch 契约发起嵌套调用；用 `AsyncLocalStorage` 标记代理嵌套上下文；成功返回 `{ok:true,name,result}`，失败返回 `{ok:false,name,error}`。
+- 输出或状态变化：执行 MCP 工具；代理自身不持久化状态；执行结束后恢复 deny mask。
 - 边界与失败行为：非 MCP 名称、不可见名称、非对象 arguments、registry 错误和异常都转为结构化失败。
 
 ### R-006：直接调用阻断
 
 - 参与者或触发方：工具 guard。
-- 前置条件与输入：调用名称以 `mcp__` 开头，且 `exec.parent` 为空。
+- 前置条件与输入：调用名称以 `mcp__` 开头，且没有 `parent`、也不在 `mcp_call` 的异步嵌套上下文中。
 - 必须满足的行为：返回拒绝原因，要求模型使用 `mcp_list` / `mcp_search` / `mcp_describe` / `mcp_call`。
 - 输出或状态变化：直接调用不执行。
-- 边界与失败行为：带 `parent` 的嵌套调用放行；非 MCP 名称放行。
+- 边界与失败行为：代理拥有的嵌套调用放行；非 MCP 名称放行。
 
 ### R-007：生命周期
 
@@ -292,6 +292,7 @@ MCP 工具在 DSH 原生模式中以 `mcp__<server>__<tool>` 直接进入模型 
 | 模块 | 职责 |
 |---|---|
 | `lib/index.js` | 插件入口、`Config` schema、按 Agent 激活、装配过滤、guard、提示段、生命周期、volatile 配置刷新 |
+| `lib/runtime.js` | 按 Agent 维护 MCP 定义快照、`tools.restrict()` 掩码、动态增删和嵌套上下文 |
 | `lib/catalog.js` | 读取 MCP schema、server 清单、搜索、describe、名称处理 |
 | `lib/call.js` | `mcp_call` 的嵌套 registry 调用、错误映射、内容投影 |
 | `lib/client.js` | Web 设置页：`settings.section`、两个字段、DSH 原生表单组件 |
@@ -303,8 +304,10 @@ MCP 工具在 DSH 原生模式中以 `mcp__<server>__<tool>` 直接进入模型 
 agent/created
   -> agent.ctx.inject(['tools','systemPrompt'])
   -> detect skip markers (run_code / code_run / tool_load)
-  -> register mcp_list/search/describe/call on agent.ctx
-  -> register guard
+  -> create per-agent MCP runtime and snapshot visible mcp__* definitions
+  -> install tools.restrict({deny: mcpNames}) mask
+  -> register mcp_list/search/describe/call only while MCP exists
+  -> register guard and tools/change listener
   -> register system-prompt/assemble (prepend)
   -> register preset:mcp-proxy section
 ```
@@ -312,12 +315,11 @@ agent/created
 ### 8.3 装配数据流
 
 ```text
-providers + proxy section
+tools provider (already filtered by tools.restrict)
   -> waterfall
   -> proxy hook awaits next()
-  -> remove mcp__* tools
   -> remove mcp:<server> sections
-  -> if no MCP: remove four proxy tools and proxy section
+  -> if no MCP: remove proxy section and any legacy tool projection
   -> final request
 ```
 
@@ -355,8 +357,8 @@ providers + proxy section
 
 ### 8.6 验证
 
-- 单元：19 项，覆盖 catalog、`Config` schema、Web 配置客户端、激活/跳过、装配、guard、发现、调用、销毁、volatile 配置切换、首轮清空共存。
-- 组合：3 项，覆盖真实 Cordis/services、真实 registry、真实 `dsh-mcp-client` + stdio fake server、codemode 跳过。
+- 单元：22 项，覆盖 catalog、`Config` schema、Web 配置客户端、激活/跳过、装配、guard、发现、调用、MCP 运行时快照、销毁、volatile 配置切换、首轮清空共存。
+- 组合：4 项，覆盖真实 0.2.2 native executor、真实 registry、真实 `dsh-mcp-client` + stdio fake server、动态 MCP 增删和 codemode 跳过。
 - 隔离 profile：`/tmp/dsh-mcp-proxy-home/profiles/verify`。
 - 组合测试使用临时 `DSH_HOME`；当前 `web` profile 通过 bundle 安装，状态不在测试断言范围内。
 

@@ -10,7 +10,7 @@ MCP server 的工具通常以 `mcp__<server>__<tool>` 直接出现在模型 tool
 
 本插件不实现 Code Mode，也不改 MCP server。它只做三件事：
 
-1. 从请求投影中移除 `mcp__*` 工具和 `mcp:<server>` 提示段；
+1. 在 Agent 作用域用 `tools.restrict()` 隐藏继承的 `mcp__*` 工具，并移除 `mcp:<server>` 提示段；
 2. 加入 `mcp_list`、`mcp_search`、`mcp_describe`、`mcp_call` 四个代理工具；
 3. 用 agent-scoped guard 阻止模型直接调用被隐藏的 `mcp__*`，只允许 `mcp_call` 的嵌套调用通过。
 
@@ -26,6 +26,12 @@ MCP server 的工具通常以 `mcp__<server>__<tool>` 直接出现在模型 tool
 - 没有任何 MCP 工具时，四个代理工具也会从请求中隐藏，直到 MCP 重新出现。
 
 选择“跳过”而不是叠加，是为了避免同一个会话被两套发现协议同时约束。
+
+## DSH 兼容性
+
+当前版本按 **DSH 0.2.2-rc.1** 的工具执行器模型实现并验证：工具声明由 provider 拥有，`tools.execute()` 使用 batch 输入，隐藏某个 Agent 的继承工具使用 `tools.restrict()`。`@deepseek-ai/dsh-tool-executor-native` 是 base profile 的默认执行器；本插件不替换它，只在 Agent 作用域叠加限制和代理工具。
+
+如果使用更早的 DSH 构建，请先运行 `npm run test:composition`；旧版 `system-prompt/assemble` 对 tools 的所有权不同，不能只凭本 README 判断兼容。
 
 ## 模型看到的接口
 
@@ -105,17 +111,18 @@ dsh --profile <name> --dump-config | grep -A6 'mcp-proxy'
 
 ## 关键实现
 
-- `agent/created` 时在 `agent.ctx` 上安装四项能力：四个工具、一个 guard、一个 `system-prompt/assemble` 监听、一个动态提示段。
+- `agent/created` 时在 `agent.ctx` 上初始化 MCP 运行时、一个 guard、一个 `system-prompt/assemble` 监听和一个动态提示段；四个代理工具只在当前 Agent 有 MCP 工具时动态注册。
 - `agent.ctx.inject(['tools', 'systemPrompt'], ...)` 取得 agent 作用域的服务；注册落在该 Agent 的层，不会变成全局工具。
-- guard 规则是 `name.startsWith(options.prefix) && exec.parent === undefined`。`mcp_call` 通过 `tools.execute({ parent: exec.token })` 发起嵌套调用，所以能通过同一个 guard。
-- 装配监听使用 `prepend: true` 并在 `await next()` 之后过滤，保证最终投影由它收口。
-- 提示段是动态的：有 MCP 时非空，没有 MCP 时为空，并且会被装配过滤移除。
-- 配置字段是 volatile；插件监听 `loader/volatile-update`，原地更新 `prefix` 和 `searchLimit`。
+- 隐藏通过 `tools.restrict({ deny: [...mcpNames] })` 完成。MCP 工具增删或 `prefix` 变更时，`tools/change` 监听会在短暂解除本插件掩码后重建定义快照，再恢复掩码。
+- 发现接口读取定义快照（`mcp_list`/`mcp_search`/`mcp_describe`），因此不会因为 registry 对模型隐藏了工具而失去查询能力。
+- `mcp_call` 按 DSH 0.2.2 的 batch 契约调用 `tools.execute({ calls: [...] })`；嵌套调用用 `AsyncLocalStorage` 标记本次执行属于代理，guard 只放行这个嵌套上下文，模型直接调用 `mcp__*` 仍会被拒绝。
+- 装配监听使用 `prepend: true` 并在 `await next()` 之后过滤，保留 `mcp-resource-servers` 等非 MCP 段；工具可见性由 registry 的 restrict 负责，避免依赖 0.2.2 已不再接收的 `assembly.tools` 改写。
+- 配置字段是 volatile；插件监听 `loader/volatile-update`，原地更新 `prefix` 和 `searchLimit`，并刷新所有活动 Agent 的 MCP 快照。
 - 没有持久化、加载集合、journal 或 compaction hook。压缩后模型重新 `mcp_list` 查看 server、再用 `mcp_search` 发现工具即可。
 
 ## 安全边界
 
-隐藏 `mcp__*` 不是权限控制。MCP 工具仍然存在于 registry，guard 只约束模型通过工具入口发起的直接调用。任何拥有代码执行能力或直接访问 registry 的插件都可以绕过这一层；如果需要真正的权限隔离，应使用 `tools.restrict` 或 host 层策略。
+隐藏 `mcp__*` 不是 host 权限控制。`tools.restrict()` 只改变 Agent 视角下的工具可见性；`mcp_call` 会在执行嵌套调用前短暂解除本插件的掩码，因此任何拥有代码执行能力或直接访问 registry 的插件仍可绕过这一层。真正的权限隔离应使用 host 层策略或专门的 `tools.restrict` 组合。
 
 ## 开发与验证
 
@@ -126,7 +133,7 @@ npm run test:all
 npm run check
 ```
 
-- `test/unit`：假 context，覆盖激活/跳过、装配过滤、无 MCP、guard、发现接口、代理调用和销毁。
+- `test/unit`：假 context，覆盖激活/跳过、装配过滤、无 MCP、guard、发现接口、代理调用、MCP 运行时快照和销毁。
 - `test/composition/real-loader.test.mjs`：真实 `cordis` + `dsh-system-prompt` + `dsh-tools` 组合，验证真实 registry 和 scope。
 - `test/composition/mcp-stdio.test.mjs`：真实 `dsh-mcp-client` + `fixtures/fake-mcp-server.mjs` stdio server，验证端到端隐藏与调用。
 

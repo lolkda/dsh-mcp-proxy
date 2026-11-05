@@ -8,6 +8,7 @@ const { Context } = await loadDsh('@deepseek-ai/cordis')
 const { createScope } = await loadDsh('@deepseek-ai/dsh-scope')
 const { default: SystemPrompt } = await loadDsh('@deepseek-ai/dsh-system-prompt')
 const { default: ToolRuntime } = await loadDsh('@deepseek-ai/dsh-tools')
+const nativeExecutor = await loadDsh('@deepseek-ai/dsh-tool-executor-native')
 
 /**
  * Build a plain registry definition with a JSON Schema.
@@ -35,15 +36,19 @@ function tool(name, description, parameters, execute) {
  * Register tools inside one context so the registration lands in that scope.
  * @param {object} ctx - context with a tools service.
  * @param {object[]} definitions - definitions.
- * @returns {Promise<void>} completion.
+ * @returns {Promise<Array<() => void>>} registration disposers.
  */
 function registerIn(ctx, definitions) {
   return new Promise((resolve, reject) => {
     try {
       ctx.inject(['tools'], (injected) => {
         try {
-          for (const definition of definitions) injected.tools.register(definition)
-          resolve()
+          const disposers = []
+          for (const definition of definitions) {
+            const dispose = injected.tools.register(definition)
+            if (typeof dispose === 'function') disposers.push(dispose)
+          }
+          resolve(disposers)
         } catch (error) {
           reject(error)
         }
@@ -56,16 +61,17 @@ function registerIn(ctx, definitions) {
 
 /**
  * Compose the real services and one native agent scope.
- * @returns {Promise<{root: object, tools: object, systemPrompt: object, agentKey: object, agent: object}>} harness.
+ * @returns {Promise<{root: object, tools: object, systemPrompt: object, agent: object}>} harness.
  */
 async function createHarness() {
   const root = new Context()
   await root.plugin(SystemPrompt, {})
-  await root.plugin(ToolRuntime, { mode: 'native' })
+  await root.plugin(ToolRuntime, {})
+  await root.plugin({ name: nativeExecutor.name, apply: nativeExecutor.apply, inject: nativeExecutor.inject }, {})
   const tools = root.get('tools')
   const systemPrompt = root.get('systemPrompt')
 
-  await registerIn(root, [
+  const toolDisposers = await registerIn(root, [
     tool(
       'mcp__fake__echo',
       'Echo text back to the caller.',
@@ -80,9 +86,9 @@ async function createHarness() {
     tool('read', 'Read a file.', { type: 'object', additionalProperties: true }, () => ({ ok: true })),
   ])
 
-  systemPrompt.section({ name: 'mcp:fake', order: 10, text: 'fake MCP server' })
-  systemPrompt.section({ name: 'mcp-resource-servers', order: 11, text: 'MCP resources' })
-  systemPrompt.section({ name: 'tool:read', order: 12, text: 'read tool' })
+  systemPrompt.section({ name: 'mcp:fake', order: 3100, text: 'fake MCP server' })
+  systemPrompt.section({ name: 'mcp-resource-servers', order: 3101, text: 'MCP resources' })
+  systemPrompt.section({ name: 'tool:read', order: 1100, text: 'read tool' })
 
   const agent = { id: 'verify-agent' }
   const agentScope = createScope(root, agent)
@@ -90,7 +96,25 @@ async function createHarness() {
   apply(root, { prefix: 'mcp__' })
   root.emit('agent/created', { agent })
   await new Promise((resolve) => setImmediate(resolve))
-  return { root, tools, systemPrompt, agent }
+  return { root, tools, systemPrompt, agent, toolDisposers }
+}
+
+/**
+ * Execute one model-shaped tool call through the real 0.2.2 batch API.
+ * @param {object} tools - tool registry.
+ * @param {object} agent - calling agent.
+ * @param {string} name - tool name.
+ * @param {object} args - tool arguments.
+ * @param {string} callId - call identity.
+ * @returns {Promise<object>} the first normalized result.
+ */
+async function callTool(tools, agent, name, args, callId) {
+  const outcome = await tools.execute({
+    calls: [{ id: callId, name, arguments: JSON.stringify(args) }],
+    signal: new AbortController().signal,
+    agent,
+  })
+  return outcome.results[0]?.result
 }
 
 test('real loader hides MCP, keeps proxy tools, and executes through mcp_call', async () => {
@@ -110,65 +134,67 @@ test('real loader hides MCP, keeps proxy tools, and executes through mcp_call', 
   assert.ok(sectionNames.includes('tool:read'))
   assert.equal(sectionNames.includes('mcp:fake'), false)
 
-  const signal = new AbortController().signal
-  const direct = await tools.execute({
-    name: 'mcp__fake__echo',
-    callId: 'direct-call',
-    arguments: { text: 'blocked' },
-    agent,
-    signal,
-  })
+  const direct = await callTool(tools, agent, 'mcp__fake__echo', { text: 'blocked' }, 'direct-call')
   assert.equal(direct.isError, true)
   assert.match(String(direct.error?.message ?? ''), /hidden/)
 
-  const listed = await tools.execute({
-    name: 'mcp_list',
-    callId: 'list-call',
-    arguments: {},
-    agent,
-    signal,
-  })
+  const listed = await callTool(tools, agent, 'mcp_list', {}, 'list-call')
   assert.equal(listed.isError, false)
   assert.equal(listed.value.total, 1)
   assert.deepEqual(listed.value.servers, ['fake'])
   assert.equal('tools' in listed.value, false)
 
-  const searched = await tools.execute({
-    name: 'mcp_search',
-    callId: 'search-call',
-    arguments: { query: 'echo' },
-    agent,
-    signal,
-  })
+  const searched = await callTool(tools, agent, 'mcp_search', { query: 'echo' }, 'search-call')
   assert.equal(searched.isError, false)
   assert.equal(searched.value.total, 1)
   assert.equal(searched.value.tools[0].name, 'mcp__fake__echo')
   assert.equal(searched.value.tools[0].description, 'Echo text back to the caller.')
 
-  const described = await tools.execute({
-    name: 'mcp_describe',
-    callId: 'describe-call',
-    arguments: { name: 'mcp__fake__echo' },
-    agent,
-    signal,
-  })
+  const described = await callTool(tools, agent, 'mcp_describe', { name: 'mcp__fake__echo' }, 'describe-call')
   assert.equal(described.isError, false)
   assert.equal(described.value.found, true)
   assert.equal(described.value.parameters.required[0], 'text')
 
-  const called = await tools.execute({
-    name: 'mcp_call',
-    callId: 'proxy-call',
-    arguments: { name: 'mcp__fake__echo', arguments: { text: 'hello' } },
+  const called = await callTool(
+    tools,
     agent,
-    signal,
-  })
+    'mcp_call',
+    { name: 'mcp__fake__echo', arguments: { text: 'hello' } },
+    'proxy-call',
+  )
   assert.equal(called.isError, false)
   assert.deepEqual(called.value, {
     ok: true,
     name: 'mcp__fake__echo',
     result: { echo: 'hello' },
   })
+})
+
+test('real loader tracks MCP tools appearing and disappearing', async () => {
+  const { root, tools, systemPrompt, agent, toolDisposers } = await createHarness()
+  const mcpDispose = toolDisposers[0]
+
+  mcpDispose()
+  await new Promise((resolve) => setImmediate(resolve))
+  let assembly = await systemPrompt.assemble({ scope: agent, agent })
+  assert.equal(assembly.tools.some((entry) => entry.name === 'mcp_list'), false)
+  assert.equal(tools.get('mcp_list', agent), undefined)
+
+  const lateDisposers = await registerIn(root, [
+    tool('mcp__late__ping', 'Ping a late MCP server.', { type: 'object', additionalProperties: true }, () => ({ pong: true })),
+  ])
+  await new Promise((resolve) => setImmediate(resolve))
+  assembly = await systemPrompt.assemble({ scope: agent, agent })
+  assert.ok(assembly.tools.some((entry) => entry.name === 'mcp_list'))
+
+  const listed = await callTool(tools, agent, 'mcp_list', {}, 'late-list')
+  assert.equal(listed.isError, false)
+  assert.deepEqual(listed.value.servers, ['late'])
+
+  lateDisposers[0]()
+  await new Promise((resolve) => setImmediate(resolve))
+  assembly = await systemPrompt.assemble({ scope: agent, agent })
+  assert.equal(assembly.tools.some((entry) => entry.name === 'mcp_list'), false)
 })
 
 test('real loader skips a codemode-shaped agent', async () => {
