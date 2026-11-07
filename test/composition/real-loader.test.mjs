@@ -211,3 +211,26 @@ test('real loader skips a codemode-shaped agent', async () => {
   assert.equal(tools.get('mcp_list', codeAgent), undefined)
   assert.equal(tools.get('mcp_call', codeAgent), undefined)
 })
+
+test('many agent scopes share one change gate instead of echoing restrictions', async () => {
+  const { root } = await createHarness()
+  let changes = 0
+  const limit = 2000
+  const stop = root.on('tools/change', () => {
+    changes += 1
+    if (changes > limit) throw new Error(`tools/change storm exceeded ${limit} synchronous events`)
+  })
+
+  try {
+    for (let index = 0; index < 10; index += 1) {
+      const agent = { id: `storm-agent-${index}` }
+      const scoped = createScope(root, agent)
+      agent.ctx = scoped.ctx
+      root.emit('agent/created', { agent })
+    }
+  } finally {
+    stop?.()
+  }
+
+  assert.ok(changes < 200, `expected one bounded change batch per Agent, observed ${changes} events`)
+})

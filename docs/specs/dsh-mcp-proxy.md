@@ -4,7 +4,7 @@
 
 - 文档标识：`dsh-mcp-proxy`
 - 规格状态：已确认
-- 最后更新：2026-11-06
+- 最后更新：2026-11-07
 - 实现状态：已实现
 - 验证状态：通过
 - 关联文档：[README](../../README.md)
@@ -111,6 +111,14 @@ MCP 工具在 DSH 原生模式中以 `mcp__<server>__<tool>` 直接进入模型 
 - 必须满足的行为：配置页使用 DSH 原生 `SettingsForm` 和 `SettingsValueField`；编辑 `prefix`、`searchLimit`；保存后才写入。
 - 输出或状态变化：两个字段均为 volatile；保存后原地更新运行配置。
 - 边界与失败行为：设置不可写时表单只读；Host 不服务 namespace 时不显示入口；保存失败保留草稿。
+
+### R-010：tools/change 重入隔离
+
+- 参与者或触发方：`tools/change` 事件、`tools.restrict()` 和代理工具注册。
+- 前置条件与输入：同一插件实例服务多个 Agent，且每个 Agent 都有 MCP 运行时。
+- 必须满足的行为：插件在 profile 级只注册一个 `tools/change` 监听；同一插件实例的所有运行时共享一个同步重入闸门。本插件自己撤销/重建掩码、注册或注销代理工具所产生的 `tools/change` 不得触发任何运行时 `refresh()`；真正的外部工具变更仍应通知每个活动运行时。
+- 输出或状态变化：事件处理保持线性，不随 Agent 数量递归放大。
+- 边界与失败行为：闸门只覆盖本插件自己的同步 registry 写栈；其他插件产生的 `tools/change` 照常进入插件级监听。
 
 ### 相关约束
 
@@ -292,7 +300,7 @@ MCP 工具在 DSH 原生模式中以 `mcp__<server>__<tool>` 直接进入模型 
 | 模块 | 职责 |
 |---|---|
 | `lib/index.js` | 插件入口、`Config` schema、按 Agent 激活、装配过滤、guard、提示段、生命周期、volatile 配置刷新 |
-| `lib/runtime.js` | 按 Agent 维护 MCP 定义快照、`tools.restrict()` 掩码、动态增删和嵌套上下文 |
+| `lib/runtime.js` | 按 Agent 维护 MCP 定义快照、`tools.restrict()` 掩码、动态增删和嵌套上下文；提供跨 Agent 共享的 `tools/change` 同步重入闸门 |
 | `lib/catalog.js` | 读取 MCP schema、server 清单、搜索、describe、名称处理 |
 | `lib/call.js` | `mcp_call` 的嵌套 registry 调用、错误映射、内容投影 |
 | `lib/client.js` | Web 设置页：`settings.section`、两个字段、DSH 原生表单组件 |
@@ -307,7 +315,8 @@ agent/created
   -> create per-agent MCP runtime and snapshot visible mcp__* definitions
   -> install tools.restrict({deny: mcpNames}) mask
   -> register mcp_list/search/describe/call only while MCP exists
-  -> register guard and tools/change listener
+  -> register guard
+  -> plugin-level tools/change listener fans out to live runtimes
   -> register system-prompt/assemble (prepend)
   -> register preset:mcp-proxy section
 ```

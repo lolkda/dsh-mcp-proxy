@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { createMcpRuntime, isNestedDispatch } from '../../lib/runtime.js'
+import { createMcpRuntime, createToolsChangeGate, isNestedDispatch } from '../../lib/runtime.js'
 
 /**
  * Create a minimal registry with the 0.2.2 restriction surface.
  * @param {object[]} initial - registered definitions.
+ * @param {() => void} [onMutation] - called synchronously after a restriction changes.
  * @returns {object} fake registry.
  */
-function createTools(initial) {
+function createTools(initial, onMutation = () => {}) {
   const definitions = new Map(initial.map((definition) => [definition.name, definition]))
   const denied = new Set()
   return {
@@ -29,8 +30,10 @@ function createTools(initial) {
         if (!definitions.has(name)) throw new Error(`unknown tool ${name}`)
         denied.add(name)
       }
+      onMutation()
       return () => {
         for (const name of names) denied.delete(name)
+        onMutation()
       }
     },
     add(definition) {
@@ -127,4 +130,35 @@ test('nested dispatch marker is scoped to the calling async chain', async () => 
   })
   assert.equal(await runtime.withNested(async () => isNestedDispatch()), true)
   assert.equal(isNestedDispatch(), false)
+})
+
+test('a shared change gate suppresses cross-agent restriction echoes', () => {
+  const gate = createToolsChangeGate()
+  const runtimes = []
+  let refreshes = 0
+
+  const addRuntime = () => {
+    const tools = createTools([mcpEcho(), readTool()], () => {
+      for (const runtime of [...runtimes]) runtime.handleToolsChange()
+    })
+    const runtime = createMcpRuntime({
+      tools,
+      agent: { id: `agent-${runtimes.length}` },
+      options: { prefix: 'mcp__' },
+      log() {},
+      changeGate: gate,
+      onChange() { refreshes += 1 },
+    })
+    runtimes.push(runtime)
+    runtime.refresh()
+    return runtime
+  }
+
+  for (let index = 0; index < 6; index += 1) addRuntime()
+
+  assert.equal(refreshes, 6)
+  for (const runtime of runtimes) {
+    assert.equal(runtime.hasTools(), true)
+    assert.deepEqual(runtime.schemas().map((schema) => schema.name), ['mcp__alpha__echo'])
+  }
 })
