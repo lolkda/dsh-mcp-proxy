@@ -86,7 +86,7 @@ async function loadClient() {
 
   const exportsObject = registration.factory((specifier) => {
     if (specifier === 'react') return React
-    if (specifier === '@deepseek-ai/dsh-client-ui-primitives') return primitives
+    if (specifier === '@deepseek-ai/dsh-client-ui-primitives/client') return primitives
     throw new Error(`unexpected require: ${specifier}`)
   })
 

@@ -34,12 +34,8 @@ function createTools(initial = []) {
         if (at >= 0) guards.splice(at, 1)
       }
     },
-    schemas() {
-      return [...definitions.values()].map(({ name, description, parameters }) => ({
-        name,
-        description,
-        parameters,
-      }))
+    getAll() {
+      return [...definitions.values()]
     },
     get(name) {
       return definitions.get(name)
@@ -244,7 +240,7 @@ test('guard denies direct MCP calls and allows nested calls', () => {
   const guard = harness.tools.guards[0]
 
   assert.match(String(guard({ name: 'mcp__alpha__echo', agent: harness.agent })), /hidden/)
-  assert.equal(guard({ name: 'mcp__alpha__echo', parent: Symbol('parent'), agent: harness.agent }), undefined)
+  assert.equal(guard({ name: 'mcp__alpha__echo', parent: { token: Symbol('parent'), host: undefined }, agent: harness.agent }), undefined)
   assert.equal(guard({ name: 'read', agent: harness.agent }), undefined)
 })
 
@@ -288,7 +284,7 @@ test('mcp_call nests through tools.execute and returns a structured result', asy
   assert.equal(result.ok, true)
   assert.deepEqual(result.result, { echoed: true })
   assert.equal(harness.tools.executed.length, 1)
-  assert.equal(harness.tools.executed[0].parent, parent)
+  assert.deepEqual(harness.tools.executed[0].parent, { token: parent, host: undefined })
   assert.equal(harness.tools.executed[0].name, 'mcp__alpha__echo')
   assert.deepEqual(harness.tools.executed[0].arguments, { text: 'hi' })
 })
@@ -370,4 +366,24 @@ test('a first-turn clearing hook wins and the proxy does not re-add its section'
   })
   assert.deepEqual(assembly.tools, [])
   assert.deepEqual(assembly.sections.map((section) => section.name), ['bare-first-turn'])
+})
+
+test('retired prompt sections are preserved during assembly filtering', async () => {
+  const harness = createHarness([
+    { name: 'read', description: 'Read a file.', parameters: { type: 'object' } },
+  ])
+  apply(harness.top, {})
+  harness.emit('agent/created', { agent: harness.agent })
+
+  const assembly = await harness.assemble({
+    tools: [{ name: 'read' }],
+    sections: [
+      { name: 'preset:mcp-proxy', text: 'retired', retire: true },
+      { name: 'tool:read', text: 'read' },
+    ],
+  })
+  assert.deepEqual(assembly.sections.map((section) => section.name), [
+    'preset:mcp-proxy',
+    'tool:read',
+  ])
 })
