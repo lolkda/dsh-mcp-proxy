@@ -7,15 +7,17 @@ import { loadDsh } from './dsh-resolver.mjs'
 
 const { Context } = await loadDsh('@deepseek-ai/cordis')
 const { createScope } = await loadDsh('@deepseek-ai/dsh-scope')
+const { default: SessionData } = await loadDsh('@deepseek-ai/dsh-session-data-persisted')
+const { default: SessionProjections } = await loadDsh('@deepseek-ai/dsh-session-projection')
 const { default: SystemPrompt } = await loadDsh('@deepseek-ai/dsh-system-prompt')
 const { default: ToolRuntime } = await loadDsh('@deepseek-ai/dsh-tools')
-const nativeExecutor = await loadDsh('@deepseek-ai/dsh-tool-executor-native')
+const nativeRegistry = await loadDsh('@deepseek-ai/dsh-tool-registry-native')
 const mcpClient = await loadDsh('@deepseek-ai/dsh-mcp-client')
 
 const FIXTURE = fileURLToPath(new URL('../../fixtures/fake-mcp-server.mjs', import.meta.url))
 
 /**
- * Execute one model-shaped tool call through the real 0.2.2 batch API.
+ * Execute one model-shaped tool call through the real 0.3.0 batch API.
  * @param {object} tools - tool registry.
  * @param {object} agent - calling agent.
  * @param {string} name - tool name.
@@ -25,7 +27,7 @@ const FIXTURE = fileURLToPath(new URL('../../fixtures/fake-mcp-server.mjs', impo
  */
 async function callTool(tools, agent, name, args, callId) {
   const outcome = await tools.execute({
-    calls: [{ id: callId, name, arguments: JSON.stringify(args) }],
+    calls: [{ type: 'tool-call', id: callId, name, arguments: JSON.stringify(args) }],
     signal: new AbortController().signal,
     agent,
   })
@@ -34,9 +36,11 @@ async function callTool(tools, agent, name, args, callId) {
 
 test('a real stdio MCP server is hidden and callable through mcp_call', async (t) => {
   const root = new Context()
+  await root.plugin(SessionData, {})
+  await root.plugin(SessionProjections, {})
   await root.plugin(SystemPrompt, {})
   await root.plugin(ToolRuntime, {})
-  await root.plugin({ name: nativeExecutor.name, apply: nativeExecutor.apply, inject: nativeExecutor.inject }, {})
+  await root.plugin({ name: nativeRegistry.name, apply: nativeRegistry.apply, inject: nativeRegistry.inject }, {})
   const tools = root.get('tools')
   const systemPrompt = root.get('systemPrompt')
 
@@ -58,7 +62,7 @@ test('a real stdio MCP server is hidden and callable through mcp_call', async (t
   })
 
   const mcpFiber = await root.plugin(
-    { name: mcpClient.name, apply: mcpClient.apply, inject: mcpClient.inject },
+    { name: mcpClient.name, apply: mcpClient.apply, inject: mcpClient.inject, Config: mcpClient.Config },
     {
       serverName: 'fake',
       transport: 'stdio',

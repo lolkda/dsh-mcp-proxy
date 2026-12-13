@@ -4,7 +4,7 @@ import test from 'node:test'
 import { createMcpRuntime, createToolsChangeGate, isNestedDispatch } from '../../lib/runtime.js'
 
 /**
- * Create a minimal registry with the 0.2.2 restriction surface.
+ * Create a minimal registry with the 0.3.0 root-registry restriction surface.
  * @param {object[]} initial - registered definitions.
  * @param {() => void} [onMutation] - called synchronously after a restriction changes.
  * @returns {object} fake registry.
@@ -13,13 +13,8 @@ function createTools(initial, onMutation = () => {}) {
   const definitions = new Map(initial.map((definition) => [definition.name, definition]))
   const denied = new Set()
   return {
-    definitions() {
-      return [...definitions.values()]
-    },
-    schemas() {
-      return [...definitions.values()]
-        .filter((definition) => !denied.has(definition.name))
-        .map(({ name, description, parameters }) => ({ name, description, parameters }))
+    getAll() {
+      return [...definitions.values()].filter((definition) => !denied.has(definition.name))
     },
     get(name) {
       return denied.has(name) ? undefined : definitions.get(name)
@@ -27,7 +22,6 @@ function createTools(initial, onMutation = () => {}) {
     restrict(filter) {
       const names = filter?.deny ?? []
       for (const name of names) {
-        if (!definitions.has(name)) throw new Error(`unknown tool ${name}`)
         denied.add(name)
       }
       onMutation()

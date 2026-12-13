@@ -6,9 +6,11 @@ import { loadDsh } from './dsh-resolver.mjs'
 
 const { Context } = await loadDsh('@deepseek-ai/cordis')
 const { createScope } = await loadDsh('@deepseek-ai/dsh-scope')
+const { default: SessionData } = await loadDsh('@deepseek-ai/dsh-session-data-persisted')
+const { default: SessionProjections } = await loadDsh('@deepseek-ai/dsh-session-projection')
 const { default: SystemPrompt } = await loadDsh('@deepseek-ai/dsh-system-prompt')
 const { default: ToolRuntime } = await loadDsh('@deepseek-ai/dsh-tools')
-const nativeExecutor = await loadDsh('@deepseek-ai/dsh-tool-executor-native')
+const nativeRegistry = await loadDsh('@deepseek-ai/dsh-tool-registry-native')
 
 /**
  * Build a plain registry definition with a JSON Schema.
@@ -65,9 +67,11 @@ function registerIn(ctx, definitions) {
  */
 async function createHarness() {
   const root = new Context()
+  await root.plugin(SessionData, {})
+  await root.plugin(SessionProjections, {})
   await root.plugin(SystemPrompt, {})
   await root.plugin(ToolRuntime, {})
-  await root.plugin({ name: nativeExecutor.name, apply: nativeExecutor.apply, inject: nativeExecutor.inject }, {})
+  await root.plugin({ name: nativeRegistry.name, apply: nativeRegistry.apply, inject: nativeRegistry.inject }, {})
   const tools = root.get('tools')
   const systemPrompt = root.get('systemPrompt')
 
@@ -100,7 +104,7 @@ async function createHarness() {
 }
 
 /**
- * Execute one model-shaped tool call through the real 0.2.2 batch API.
+ * Execute one model-shaped tool call through the real 0.3.0 batch API.
  * @param {object} tools - tool registry.
  * @param {object} agent - calling agent.
  * @param {string} name - tool name.
@@ -110,7 +114,7 @@ async function createHarness() {
  */
 async function callTool(tools, agent, name, args, callId) {
   const outcome = await tools.execute({
-    calls: [{ id: callId, name, arguments: JSON.stringify(args) }],
+    calls: [{ type: 'tool-call', id: callId, name, arguments: JSON.stringify(args) }],
     signal: new AbortController().signal,
     agent,
   })
@@ -179,6 +183,7 @@ test('real loader tracks MCP tools appearing and disappearing', async () => {
   let assembly = await systemPrompt.assemble({ scope: agent, agent })
   assert.equal(assembly.tools.some((entry) => entry.name === 'mcp_list'), false)
   assert.equal(tools.get('mcp_list', agent), undefined)
+  assert.equal(assembly.sections.some((entry) => entry.name === 'preset:mcp-proxy'), false)
 
   const lateDisposers = await registerIn(root, [
     tool('mcp__late__ping', 'Ping a late MCP server.', { type: 'object', additionalProperties: true }, () => ({ pong: true })),
@@ -186,6 +191,7 @@ test('real loader tracks MCP tools appearing and disappearing', async () => {
   await new Promise((resolve) => setImmediate(resolve))
   assembly = await systemPrompt.assemble({ scope: agent, agent })
   assert.ok(assembly.tools.some((entry) => entry.name === 'mcp_list'))
+  assert.ok(assembly.sections.some((entry) => entry.name === 'preset:mcp-proxy'))
 
   const listed = await callTool(tools, agent, 'mcp_list', {}, 'late-list')
   assert.equal(listed.isError, false)
@@ -195,6 +201,7 @@ test('real loader tracks MCP tools appearing and disappearing', async () => {
   await new Promise((resolve) => setImmediate(resolve))
   assembly = await systemPrompt.assemble({ scope: agent, agent })
   assert.equal(assembly.tools.some((entry) => entry.name === 'mcp_list'), false)
+  assert.equal(assembly.sections.some((entry) => entry.name === 'preset:mcp-proxy'), false)
 })
 
 test('real loader skips a codemode-shaped agent', async () => {

@@ -29,13 +29,8 @@ function createScopedTools(global, emit) {
   const all = () => [...global.values(), ...own.values()]
 
   return {
-    definitions() {
-      return all()
-    },
-    schemas() {
-      return all()
-        .filter((definition) => !denied.has(definition.name))
-        .map(({ name, description, parameters }) => ({ name, description, parameters }))
+    getAll() {
+      return all().filter((definition) => !denied.has(definition.name))
     },
     get(name) {
       return denied.has(name) ? undefined : (own.get(name) ?? global.get(name))
@@ -54,7 +49,6 @@ function createScopedTools(global, emit) {
     restrict(filter) {
       const names = filter?.deny ?? []
       for (const name of names) {
-        if (!global.has(name)) throw new Error(`unknown tool: ${name}`)
         denied.add(name)
       }
       emit()

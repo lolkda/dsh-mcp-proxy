@@ -1,6 +1,6 @@
 {
   "name": "@lolkda/dsh-mcp-proxy",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "description": "DSH native-mode MCP proxy: hide mcp__ tools from the model tool list, expose server-list/search/describe/call discovery tools, and execute MCP tools through a guarded nested call.",
   "type": "module",
   "repository": {
@@ -12,7 +12,8 @@
   },
   "homepage": "https://github.com/lolkda/dsh-mcp-proxy#readme",
   "engines": {
-    "node": ">=22"
+    "node": "^24.22.3 || >=26.13.1",
+    "dsh": "^0.3.0-rc.1"
   },
   "exports": {
     ".": "./lib/index.js",
@@ -59,6 +60,6 @@
     }
   },
   "dependencies": {
-    "@deepseek-ai/schemastery": "~3.18.5"
+    "@deepseek-ai/schemastery": "~3.20.0"
   }
 }

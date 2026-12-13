@@ -29,9 +29,9 @@ MCP server 的工具通常以 `mcp__<server>__<tool>` 直接出现在模型 tool
 
 ## DSH 兼容性
 
-当前版本按 **DSH 0.2.2-rc.1** 的工具执行器模型实现并验证：工具声明由 provider 拥有，`tools.execute()` 使用 batch 输入，隐藏某个 Agent 的继承工具使用 `tools.restrict()`。`@deepseek-ai/dsh-tool-executor-native` 是 base profile 的默认执行器；本插件不替换它，只在 Agent 作用域叠加限制和代理工具。
+当前版本按 **DSH 0.3.0-rc.1** 的根工具注册表模型实现并验证（`engines.dsh: "^0.3.0-rc.1"`）：工具声明由 provider 拥有，通过 `tools.getAll()` 读取可见工具定义，通过 `tools.restrict()` 隐藏某个 Agent 的继承工具，并通过 `tools.execute()` 的 batch 契约（`ToolCallBlock`）执行嵌套调用。`@deepseek-ai/dsh-tool-registry-native` 是 base profile 的默认根注册表；本插件不替换它，只在 Agent 作用域叠加限制和代理工具。
 
-如果使用更早的 DSH 构建，请先运行 `npm run test:composition`；旧版 `system-prompt/assemble` 对 tools 的所有权不同，不能只凭本 README 判断兼容。
+如果使用较旧的 DSH 0.2.2 系列，请安装 `@lolkda/dsh-mcp-proxy@0.3.2`。
 
 ## 模型看到的接口
 
@@ -111,11 +111,11 @@ dsh --profile <name> --dump-config | grep -A6 'mcp-proxy'
 
 ## 关键实现
 
-- `agent/created` 时在 `agent.ctx` 上初始化 MCP 运行时、一个 guard、一个 `system-prompt/assemble` 监听和一个动态提示段；四个代理工具只在当前 Agent 有 MCP 工具时动态注册。
+- `agent/created` 时在 `agent.ctx` 上初始化 MCP 运行时、一个 guard 和一个 `system-prompt/assemble` 监听；四个代理工具与 `preset:mcp-proxy` 提示段只在当前 Agent 有 MCP 工具时动态注册，全部断开时一并注销以触发 DSH 0.3.0 的章节退役通知。
 - `agent.ctx.inject(['tools', 'systemPrompt'], ...)` 取得 agent 作用域的服务；注册落在该 Agent 的层，不会变成全局工具。
-- 隐藏通过 `tools.restrict({ deny: [...mcpNames] })` 完成。MCP 工具增删或 `prefix` 变更时，`tools/change` 监听会在短暂解除本插件掩码后重建定义快照，再恢复掩码。`tools/change` 没有来源字段，因此插件在 profile 级只注册一个监听器，并让同一插件的所有 Agent 运行时共享一个同步重入闸门：本插件自己撤销/重建掩码以及注册代理工具产生的变更事件会被整体忽略，避免多个 Agent 互相触发 `refresh()` 造成事件风暴和主线程 100% 占用。
+- 隐藏通过 `tools.restrict({ deny: [...mcpNames] })` 完成。MCP 工具增删或 `prefix` 变更时，`tools/change` 监听会在短暂解除本插件掩码后调用 `tools.getAll(agent)` 重建定义快照，再恢复掩码。`tools/change` 没有来源字段，因此插件在 profile 级只注册一个监听器，并让同一插件的所有 Agent 运行时共享一个同步重入闸门：本插件自己撤销/重建掩码以及注册代理工具产生的变更事件会被整体忽略，避免多个 Agent 互相触发 `refresh()` 造成事件风暴和主线程 100% 占用。
 - 发现接口读取定义快照（`mcp_list`/`mcp_search`/`mcp_describe`），因此不会因为 registry 对模型隐藏了工具而失去查询能力。
-- `mcp_call` 按 DSH 0.2.2 的 batch 契约调用 `tools.execute({ calls: [...] })`；嵌套调用用 `AsyncLocalStorage` 标记本次执行属于代理，guard 只放行这个嵌套上下文，模型直接调用 `mcp__*` 仍会被拒绝。
+- `mcp_call` 按 DSH 0.3.0 的 batch 契约调用 `tools.execute({ calls: [{ type: 'tool-call', ... }] })`；嵌套调用用 `AsyncLocalStorage` 标记本次执行属于代理，guard 只放行这个嵌套上下文，模型直接调用 `mcp__*` 仍会被拒绝。
 - 装配监听使用 `prepend: true` 并在 `await next()` 之后过滤，保留 `mcp-resource-servers` 等非 MCP 段；工具可见性由 registry 的 restrict 负责，避免依赖 0.2.2 已不再接收的 `assembly.tools` 改写。
 - 配置字段是 volatile；插件监听 `loader/volatile-update`，原地更新 `prefix` 和 `searchLimit`，并刷新所有活动 Agent 的 MCP 快照。
 - 没有持久化、加载集合、journal 或 compaction hook。压缩后模型重新 `mcp_list` 查看 server、再用 `mcp_search` 发现工具即可。
@@ -164,3 +164,4 @@ DSH_INSTALL_ROOT=/path/to/dsh npm run test:composition
 - `mcp_search` 返回完整工具描述，不再做字符截断。
 - 跳过判断在 Agent 创建时做一次；如果之后才动态加入 codemode/tool-discovery，可能同时存在两层。
 - 不修改 `tools:sdk`；PTC 会话完全跳过。
+- 若对某个 MCP server 开启了 `dsh-mcp-client` 自带的 `toolLoading: 'on-demand'`，其 `mcp__<server>__load_tools` 与 `mcp:<server>:tools` 也会命中默认 `mcp__` / `mcp:` 前缀；建议不要与该模式同时混用。

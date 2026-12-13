@@ -37,6 +37,16 @@ test('server listing returns only distinct server names', () => {
   assert.deepEqual(servers, ['alpha', 'beta'])
 })
 
+test('catalog helpers also read DSH 0.3.0 getAll() registries directly', () => {
+  const v3Tools = {
+    getAll: () => tools.schemas(),
+  }
+  assert.deepEqual(listMcpServers(v3Tools, {}, options), ['alpha', 'beta'])
+  const described = describeMcpTool(v3Tools, {}, options, 'mcp__beta__add')
+  assert.equal(described.found, true)
+  assert.deepEqual(described.parameters.required, ['a'])
+})
+
 test('search ranks by name and honors limit and server filter', () => {
   const byName = searchMcpTools(tools, {}, options, { query: 'add' })
   assert.equal(byName.total, 1)
