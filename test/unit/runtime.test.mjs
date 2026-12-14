@@ -156,3 +156,50 @@ test('a shared change gate suppresses cross-agent restriction echoes', () => {
     assert.deepEqual(runtime.schemas().map((schema) => schema.name), ['mcp__alpha__echo'])
   }
 })
+
+test('runtime preserves MCP masks when an agent-scoped root temporarily masks all tools to empty', () => {
+  const definitions = new Map([
+    ['mcp__alpha__echo', mcpEcho()],
+    ['read', readTool()],
+  ])
+  const denied = new Set()
+  let zeroToolTurn = false
+  const tools = {
+    getAll(scope) {
+      if (scope !== undefined && zeroToolTurn) return []
+      return [...definitions.values()].filter((definition) => scope === undefined || !denied.has(definition.name))
+    },
+    get(name, scope) {
+      if (scope !== undefined && (zeroToolTurn || denied.has(name))) return undefined
+      return definitions.get(name)
+    },
+    restrict(filter) {
+      const names = filter?.deny ?? []
+      for (const name of names) denied.add(name)
+      return () => {
+        for (const name of names) denied.delete(name)
+      }
+    },
+  }
+
+  const runtime = createMcpRuntime({
+    tools,
+    agent: { id: 'agent-zero-turn' },
+    options: { prefix: 'mcp__' },
+    log() {},
+  })
+
+  runtime.refresh()
+  assert.equal(runtime.hasTools(), true)
+  assert.equal(denied.has('mcp__alpha__echo'), true)
+
+  // Simulate an agent-scoped setRoot() turning all tools off during turn 1.
+  zeroToolTurn = true
+  runtime.handleToolsChange()
+  assert.equal(runtime.hasTools(), true)
+  assert.equal(denied.has('mcp__alpha__echo'), true)
+
+  // When turn 2 re-opens the filter (even without a second tools/change), MCP stays hidden.
+  zeroToolTurn = false
+  assert.deepEqual(tools.getAll({ id: 'agent-zero-turn' }).map((d) => d.name), ['read'])
+})

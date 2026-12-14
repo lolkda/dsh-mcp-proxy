@@ -241,3 +241,61 @@ test('many agent scopes share one change gate instead of echoing restrictions', 
 
   assert.ok(changes < 200, `expected one bounded change batch per Agent, observed ${changes} events`)
 })
+
+test('an agent-scoped zero-tool root on turn 1 does not strip MCP restrictions on turn 2', async () => {
+  const { tools, systemPrompt, agent } = await createHarness()
+  const agentTools = agent.ctx.get('tools')
+
+  let firstTurn = true
+  const sources = []
+  const filteringRoot = {
+    register() { return () => {} },
+    include(source) {
+      sources.push(source)
+      return () => {}
+    },
+    get(name, scope) {
+      if (firstTurn) return undefined
+      for (const source of sources) {
+        const found = source.get(name, scope)
+        if (found !== undefined) return found
+      }
+      return undefined
+    },
+    getAll(scope) {
+      if (firstTurn) return []
+      return sources.flatMap((source) => source.getAll(scope))
+    },
+  }
+
+  // Installing the zero-tool root triggers tools/change synchronously while getAll(agent) is [].
+  agentTools.setRoot(filteringRoot)
+  let assembly = await systemPrompt.assemble({ scope: agent, agent })
+  assert.deepEqual(assembly.tools, [])
+
+  // Re-opening the filter on turn 2 without emitting another tools/change must still keep MCP hidden.
+  firstTurn = false
+  assembly = await systemPrompt.assemble({ scope: agent, agent })
+  assert.deepEqual(assembly.tools.map((entry) => entry.name).sort(), [
+    'mcp_call',
+    'mcp_describe',
+    'mcp_list',
+    'mcp_search',
+    'read',
+  ])
+  assert.ok(assembly.sections.some((entry) => entry.name === 'preset:mcp-proxy'))
+
+  const called = await callTool(
+    tools,
+    agent,
+    'mcp_call',
+    { name: 'mcp__fake__echo', arguments: { text: 'turn2-ok' } },
+    'turn2-proxy-call',
+  )
+  assert.equal(called.isError, false)
+  assert.deepEqual(called.value, {
+    ok: true,
+    name: 'mcp__fake__echo',
+    result: { echo: 'turn2-ok' },
+  })
+})
