@@ -29,7 +29,7 @@ MCP server 的工具通常以 `mcp__<server>__<tool>` 直接出现在模型 tool
 
 ## DSH 兼容性
 
-当前版本按 **DSH 0.3.0-rc.1** 的根工具注册表模型实现并验证（`engines.dsh: "^0.3.0-rc.1"`）：工具声明由 provider 拥有，通过 `tools.getAll()` 读取可见工具定义，通过 `tools.restrict()` 隐藏某个 Agent 的继承工具，并通过 `tools.execute()` 的 batch 契约（`ToolCallBlock`）执行嵌套调用。`@deepseek-ai/dsh-tool-registry-native` 是 base profile 的默认根注册表；本插件不替换它，只在 Agent 作用域叠加限制和代理工具。
+当前版本不声明 `engines.dsh` 版本要求，DSH 不会按版本拒载本插件；代码按 **DSH 0.4.0-rc.1** 的根工具注册表模型实现并验证：工具声明由 provider 拥有，通过 `tools.getAll()` 读取可见工具定义，通过 `tools.restrict()` 隐藏某个 Agent 的继承工具，并通过 `tools.execute()` 的 batch 契约（`ToolCallBlock`）执行嵌套调用。`@deepseek-ai/dsh-tool-registry-native` 是 base profile 的默认根注册表；本插件不替换它，只在 Agent 作用域叠加限制和代理工具。
 
 如果使用较旧的 DSH 0.2.2 系列，请安装 `@lolkda/dsh-mcp-proxy@0.3.2`。
 
